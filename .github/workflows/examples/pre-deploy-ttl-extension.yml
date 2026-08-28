@@ -1,0 +1,73 @@
+# Pre-Deploy TTL Extension
+#
+# Automatically extends Soroban contract TTLs before a mainnet deploy so that
+# no release ships against a contract at risk of archival. Uses sorokeep guard
+# in one-time extension mode (--keypair-env, without --auto-extend).
+#
+# Required GitHub Actions secrets:
+#   STELLAR_SECRET_KEY  – Stellar secret key (starts with S...) whose account
+#                         is funded and used to sign the extension transaction.
+#                         The key must have enough XLM to cover the extension fee.
+#   SOROKEEP_CONTRACT_ID – The Stellar contract ID to extend (e.g. CDLZFC3S...).
+#   STELLAR_RPC_URL     – (Optional) Custom Stellar RPC endpoint. Defaults to
+#                         the network default (testnet or mainnet depending on
+#                         sorokeep configuration).
+#
+# Security notes:
+#   - Use a dedicated deploy keypair, not your personal wallet key.
+#   - Limit the secret to the deploy environment only (GitHub environment
+#     protection rules) so it is only available on main-branch pushes or
+#     manual deploy triggers.
+#   - Never log the secret key. sorokeep reads it via the env var name only.
+
+name: Pre-deploy TTL extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      contract_id:
+        description: "Contract ID to extend (overrides SOROKEEP_CONTRACT_ID secret)"
+        required: false
+        type: string
+  push:
+    branches:
+      - main
+
+# Prevent concurrent deploys from racing each other.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extend-ttl:
+    name: Extend contract TTL
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build sorokeep
+        run: npm run build
+
+      - name: Extend contract TTLs
+        # One-time extension: --keypair-env tells sorokeep to read the secret
+        # key from the named environment variable. Without --auto-extend, this
+        # is a single-shot operation — no daemon, no persistent policy.
+        run: |
+          set -euo pipefail
+          CONTRACT="${{ inputs.contract_id || secrets.SOROKEEP_CONTRACT_ID }}"
+          echo "Extending TTLs for contract: ${CONTRACT}"
+          npx sorokeep guard "${CONTRACT}" \
+            --keypair-env STELLAR_SECRET_KEY \
+            --target-ttl 100000
+        env:
+          STELLAR_SECRET_KEY: ${{ secrets.STELLAR_SECRET_KEY }}
+          STELLAR_RPC_URL: ${{ secrets.STELLAR_RPC_URL }}
